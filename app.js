@@ -1,50 +1,56 @@
 const DATA_URL='./timetable-data.json';
-let BUS_DATA=null;
-function getDefaultDay(){ const dow=new Date().getDay(); return (dow===0||dow===6)?'holiday':'weekday'; }
-const state={stop:'通信研究所',day:getDefaultDay(),mode:'next',theme:null};
+// 停留所の位置（緯度、経度）
+const STOP_POS={
+  'YRP野比駅':[35.212063,139.685063],
+  '光の丘2番':[35.224688,139.668188],
+  '通信研究所':[35.225437,139.663188]
+};
+const ABBR={'通信研究所':'通研','横須賀市民病院':'病院','光の丘2番':'丘2','YRPセンター':'YRP'};
+const ICON_ATTR='width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"';
+const ICON_SUN=`<svg ${ICON_ATTR}><circle cx="12" cy="12" r="5"/><path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42"/></svg>`;
+const ICON_MOON=`<svg ${ICON_ATTR}><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>`;
+// 時刻表の寸法: 1分あたりの高さ、同じ列のラベルの最小間隔、上の余白
+const PPM=2.8,LANE_GAP=28,TOP=20;
 
-const stopSelect=document.getElementById('stopSelect');
 const nextWrap=document.getElementById('nextWrap');
 const timeline=document.getElementById('timeline');
+const scroller=timeline.parentElement;
 const laneHeader=document.getElementById('laneHeader');
 const tableTitle=document.getElementById('tableTitle');
 const nextSection=document.getElementById('nextSection');
 const tableSection=document.getElementById('tableSection');
 const clockDisplay=document.getElementById('clockDisplay');
-const root=document.documentElement;
 const themeBtn=document.querySelector('[data-theme-toggle]');
 
-['YRP野比駅','通信研究所','光の丘2番'].forEach(s=>{
-  const o=document.createElement('option');o.value=s;o.textContent=s;
-  if(s===state.stop)o.selected=true;
-  stopSelect.appendChild(o);
+function getDefaultDay(){ const dow=new Date().getDay(); return (dow===0||dow===6)?'holiday':'weekday'; }
+function getDefaultTheme(){ const h=new Date().getHours(); return (h>=6&&h<18)?'light':'dark'; }
+
+const state={stop:'通信研究所',day:getDefaultDay(),mode:'next',theme:null};
+let busData=null;
+
+/* ── テーマ ── */
+function applyTheme(t){
+  state.theme=t;document.documentElement.setAttribute('data-theme',t);
+  themeBtn.innerHTML=t==='dark'?ICON_SUN:ICON_MOON;
+}
+
+// ボタンでの切り替えは画面全体を溶け合わせる。未対応のブラウザーは即時に切り替える
+themeBtn.addEventListener('click',()=>{
+  const next=state.theme==='dark'?'light':'dark';
+  if(document.startViewTransition)document.startViewTransition(()=>applyTheme(next));
+  else applyTheme(next);
 });
 
-
-function applyTheme(t){
-  state.theme=t;root.setAttribute('data-theme',t);
-  themeBtn.innerHTML=t==='dark'
-    ?'<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="5"/><path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42"/></svg>'
-    :'<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
-}
-function getDefaultTheme(){ const h=new Date().getHours(); return (h>=6&&h<18)?'light':'dark'; }
-applyTheme(getDefaultTheme());
-themeBtn.addEventListener('click',()=>applyTheme(state.theme==='dark'?'light':'dark'));
-
-
+/* ── データ ── */
 function toMins(hhmm){const[h,m]=hhmm.split(':').map(Number);return h*60+m;}
-
 function nowMins(){const n=new Date();return n.getHours()*60+n.getMinutes();}
-
-function currentData(){return BUS_DATA?.[state.day]?.[state.stop]||[];}
-
-function flatten(){
-  return currentData().flatMap(s=>s.times.map(t=>({...s,time:t,mins:toMins(t)}))).sort((a,b)=>a.mins-b.mins);
-}
-
-
-const ABBR={'通信研究所':'通研','横須賀市民病院':'病院','光の丘2番':'丘2番','YRPセンター':'YRP'};
 const abbr=s=>ABBR[s]||s;
+
+// 選択中の曜日区分と停留所の便を、時刻順に返す
+function departures(){
+  const groups=busData?.[state.day]?.[state.stop]||[];
+  return groups.flatMap(s=>s.times.map(t=>({...s,time:t,mins:toMins(t)}))).sort((a,b)=>a.mins-b.mins);
+}
 
 // destination は「行先（○○経由）」形式。行先と経由地に分解する
 function laneInfo(dep){
@@ -55,128 +61,111 @@ function laneInfo(dep){
   return{
     main:abbr(m?m[1]:dep.destination),
     via:via==='直通'?'':abbr(via),
-    bay:bay,
+    bay,
     full:dep.destination
   };
 }
 
 function laneKey(dep){const i=laneInfo(dep);return`${i.main}|${i.via}|${i.bay}`;}
 
-
-function orderedKeys(all){
+// 時刻表の列を [キー, 情報] の組で返す
+function orderedLanes(all){
   const seen=new Map();
   all.forEach(d=>{const k=laneKey(d);if(!seen.has(k))seen.set(k,laneInfo(d));});
-  const keys=[...seen.keys()];
-  if(state.stop!=='YRP野比駅')return keys;
+  const lanes=[...seen];
+  if(state.stop!=='YRP野比駅')return lanes;
   // のりば順（①→②）を優先し、その中を行先順に並べる
-  const order=['丘2番','病院','通研'];
+  const order=['丘2','病院','通研'];
   const rank=i=>[i.bay==='1'?0:i.bay==='2'?1:2,(order.indexOf(i.main)+1||99)];
-  return keys.sort((a,b)=>{
-    const x=rank(seen.get(a)),y=rank(seen.get(b));
+  return lanes.sort(([,a],[,b])=>{
+    const x=rank(a),y=rank(b);
     return x[0]-y[0]||x[1]-y[1];
   });
 }
 
-
-function titleFor(){
-  if(state.stop==='YRP野比駅')return'YRP野比駅 → 通信研究所';
-  if(state.stop==='通信研究所')return'通信研究所 → YRP野比駅';
-  return'光の丘2番 → YRP野比駅';
+/* ── 直近 ── */
+function updateClock(){
+  clockDisplay.textContent=new Date().toLocaleTimeString('ja-JP',{hour:'2-digit',minute:'2-digit',second:'2-digit'});
 }
-
-
-function updateClock(){ const now=new Date(); clockDisplay.textContent=now.toLocaleTimeString('ja-JP',{hour:'2-digit',minute:'2-digit',second:'2-digit'}); }
-
 
 function renderNext(){
-  const all=flatten(),nm=nowMins();
-  const upcoming=all.filter(x=>x.mins>=nm).slice(0,3);
+  const nm=nowMins();
+  const upcoming=departures().filter(x=>x.mins>=nm).slice(0,3);
 
   if(!upcoming.length){nextWrap.innerHTML='<div class="empty">本日の運行は終了しています。</div>';return;}
-  nextWrap.innerHTML='';
-  upcoming.forEach((bus,idx)=>{
-    const diff=bus.mins-nm,info=laneInfo(bus);
-    const b=document.createElement('div');b.className='next-box'+(idx===0?' primary':'');
-    b.innerHTML=`<div class="next-box-label">${['先発','次発','次々発'][idx]}</div>
+  nextWrap.innerHTML=upcoming.map((bus,idx)=>{
+    const info=laneInfo(bus);
+    return`<div class="next-box${idx===0?' primary':''}">
+      <div class="next-box-label">${['先発','次発','次々発'][idx]}</div>
       <div class="next-box-time">${bus.time}</div>
-      <div class="next-box-meta">${diff}分後${info.bay?` · ${info.bay}番のりば`:''}</div>
-      <div class="next-box-dest">${info.full}</div>`;
-    nextWrap.appendChild(b);
-  });
+      <div class="next-box-meta">${bus.mins-nm}分後${info.bay?` · ${info.bay}番のりば`:''}</div>
+      <div class="next-box-dest">${info.full}</div>
+    </div>`;
+  }).join('');
 }
 
+/* ── 時刻表 ── */
+function addEl(parent,className,style={},tag='div'){
+  const el=document.createElement(tag);
+  el.className=className;
+  Object.assign(el.style,style);
+  parent.appendChild(el);
+  return el;
+}
 
-function renderTable(){
-  const all=flatten(),nm=nowMins();
-  const nextTime=all.find(x=>x.mins>=nm)?.time;
-  tableTitle.textContent=titleFor();
-  timeline.innerHTML='';
-  if(!all.length){timeline.innerHTML='<div class="empty">該当する時刻がありません。</div>';return;}
-  const minM=Math.floor(all[0].mins/15)*15;
-  const maxM=Math.ceil(all[all.length-1].mins/15)*15;
-  const PPM=2.8,LANE_GAP=28;
-  const ax=document.createElement('div');ax.className='tl-axis';timeline.appendChild(ax);
-  const axisX=ax.offsetLeft;
-  const scrollW=timeline.parentElement.clientWidth||600;
-  const usable=scrollW-axisX-24;
-  const keys=orderedKeys(all),laneX={};
-  const laneStep=Math.floor(usable/keys.length);
-  keys.forEach((k,i)=>laneX[k]=axisX+16+i*laneStep);
+// 見出しは「発車場所（小さく） 行先 ゆき」
+function titleFor(){
+  const to=state.stop==='YRP野比駅'?'通信研究所':'YRP野比駅';
+  return`<span class="tl-from">${state.stop} →</span> ${to} ゆき`;
+}
 
-  // ラベル幅を実測し、サブ列を隙間なく並べられるようにする
-  const probe=document.createElement('div');probe.className='lbl';
-  probe.style.visibility='hidden';probe.innerHTML='<span class="lbl-time">00:00</span>';
-  timeline.appendChild(probe);
-  const LBL_W=Math.ceil(probe.getBoundingClientRect().width)+2;
+// ラベル幅を実測し、サブ列を隙間なく並べられるようにする
+function measureLabelWidth(){
+  const probe=addEl(timeline,'lbl',{visibility:'hidden'});
+  probe.innerHTML='<span class="lbl-time">00:00</span>';
+  const width=Math.ceil(probe.getBoundingClientRect().width)+2;
   probe.remove();
+  return width;
+}
 
-  // 見出し（のりば／経由／行先）。スクロール領域の外に置くため、
-  // 縦スクロールバーは時刻の領域だけに現れる
+// 見出し（のりば／経由／行先）。スクロール領域の外に置くため、
+// 縦スクロールバーは時刻の領域だけに現れる
+function renderLaneHeader(lanes,{axisX,laneX,laneStep,labelW,width}){
   laneHeader.innerHTML='';
-  const bar=document.createElement('div');bar.className='tl-lanes';
+  const bar=addEl(laneHeader,'tl-lanes');
   // 見出しの中でも縦軸を切らさず上まで繋ぐ
-  const axisHead=document.createElement('span');axisHead.className='tl-axis-head';
-  axisHead.style.left=`${axisX}px`;bar.appendChild(axisHead);
-  const keyCol=document.createElement('span');keyCol.className='tl-lane-keys';
-  keyCol.style.width=`${axisX-6}px`;
+  addEl(bar,'tl-axis-head',{left:`${axisX}px`},'span');
+  const keyCol=addEl(bar,'tl-lane-keys',{width:`${axisX-6}px`},'span');
   keyCol.innerHTML=['のりば','経由','行先'].map(t=>`<span class="lh-row">${t}</span>`).join('');
-  bar.appendChild(keyCol);
-  keys.forEach(k=>{
-    const i=laneInfo(all.find(d=>laneKey(d)===k));
-    const h=document.createElement('span');h.className='tl-lane-head';
+  lanes.forEach(([key,info])=>{
     // 先頭列（メインの時刻列）の中心に合わせる。左右は隣のレーンとキー列を侵さない幅に収める
-    const center=laneX[k]+(LBL_W-2)/2;
-    h.dataset.lane=laneX[k];
-    const half=Math.min((laneStep-6)/2,center-(axisX+4),scrollW-8-center);
-    h.style.left=`${center-half}px`;h.style.width=`${half*2}px`;
-    h.innerHTML=`<span class="lh-row">${i.bay?i.bay+'番':'―'}</span>`
-      +`<span class="lh-row lh-via">${i.via||'―'}</span>`
-      +`<span class="lh-row">${i.main}</span>`;
-    bar.appendChild(h);
+    const center=laneX[key]+(labelW-2)/2;
+    const half=Math.min((laneStep-6)/2,center-(axisX+4),width-8-center);
+    const head=addEl(bar,'tl-lane-head',{left:`${center-half}px`,width:`${half*2}px`},'span');
+    head.innerHTML=`<span class="lh-row">${info.bay?info.bay+'番':'―'}</span>`
+      +`<span class="lh-row lh-via">${info.via||'―'}</span>`
+      +`<span class="lh-row">${info.main}</span>`;
   });
-  laneHeader.appendChild(bar);
   const headH=Math.ceil(Math.max(...[...bar.querySelectorAll('.tl-lane-head,.tl-lane-keys')].map(h=>h.getBoundingClientRect().height)));
   bar.style.height=`${headH+16}px`;
-  const TOP=20;
+}
 
-  timeline.style.height=`${Math.max(400,TOP+(maxM-minM)*PPM+40)}px`;
+// 15分ごとの目盛りと時刻、現在時刻の線
+function renderGrid(minM,maxM,nm){
   for(let t=minM;t<=maxM;t+=15){
-    const y=TOP+(t-minM)*PPM,isHour=t%60===0,isNoon=t===720;
-    const tick=document.createElement('div');
-    tick.className='tick '+(isNoon?'noon':isHour?'major':'minor');
-    tick.style.top=`${y}px`;timeline.appendChild(tick);
-    const lbl=document.createElement('div');
-    lbl.className='tlabel '+(isHour?'major':'minor');
-    lbl.style.top=`${y}px`;
-    lbl.textContent=isHour?`${String(Math.floor(t/60)).padStart(2,'0')}:00`:`${String(t%60).padStart(2,'0')}`;
-    timeline.appendChild(lbl);
+    const top=`${TOP+(t-minM)*PPM}px`,isHour=t%60===0,isNoon=t===720;
+    addEl(timeline,'tick '+(isNoon?'noon':isHour?'major':'minor'),{top});
+    const label=addEl(timeline,'tlabel '+(isHour?'major':'minor'),{top});
+    label.textContent=isHour?`${String(t/60).padStart(2,'0')}:00`:String(t%60).padStart(2,'0');
   }
-  if(nm>=minM&&nm<=maxM){
-    const nl=document.createElement('div');nl.className='now-line';
-    nl.style.top=`${TOP+(nm-minM)*PPM}px`;timeline.appendChild(nl);
-  }
+  if(nm>=minM&&nm<=maxM)addEl(timeline,'now-line',{top:`${TOP+(nm-minM)*PPM}px`});
+}
+
+// 各便の点、引き出し線、時刻ラベル
+function renderDepartures(all,{axisX,laneX,laneStep,labelW},minM,nm){
+  const nextTime=all.find(x=>x.mins>=nm)?.time;
   // レーンに横幅の余裕があれば列を分け、混雑時間帯の時刻ズレを抑える
-  const subCols=Math.max(1,Math.floor(laneStep/LBL_W));
+  const subCols=Math.max(1,Math.floor(laneStep/labelW));
   const placed={};
   all.forEach(dep=>{
     const k=laneKey(dep),by=TOP+(dep.mins-minM)*PPM;
@@ -184,43 +173,61 @@ function renderTable(){
     let col=0,y=Infinity;
     cols.forEach((last,c)=>{const cand=Math.max(by,last+LANE_GAP);if(cand<y){y=cand;col=c;}});
     cols[col]=y;
-    const lx=laneX[k]+col*LBL_W,isNext=dep.time===nextTime;
-    const dot=document.createElement('div');dot.className='dot'+(isNext?' next':'');
-    dot.style.top=`${by}px`;timeline.appendChild(dot);
-    const ldr=document.createElement('div');ldr.className='ldr'+(isNext?' next':'');
-    ldr.style.top=`${by}px`;ldr.style.left=`${axisX}px`;
-    ldr.style.width=`${(y===by?lx:lx-12)-axisX}px`;
-    timeline.appendChild(ldr);
-    const lbl=document.createElement('div');lbl.className='lbl'+(isNext?' next':'');
-    lbl.style.top=`${y}px`;lbl.style.left=`${lx}px`;
-    lbl.title=`${dep.time} ${dep.destination}${dep.note?' '+dep.note:''}`;
-    lbl.innerHTML=`<span class="lbl-time">${dep.time}</span>`;
-    timeline.appendChild(lbl);
+    const lx=laneX[k]+col*labelW;
+    // 次の便は強調し、過ぎた便は薄く表示する
+    const mark=dep.time===nextTime?' next':dep.mins<nm?' past':'';
+    addEl(timeline,'dot'+mark,{top:`${by}px`});
+    addEl(timeline,'ldr'+mark,{top:`${by}px`,left:`${axisX}px`,width:`${(y===by?lx:lx-12)-axisX}px`});
+    const label=addEl(timeline,'lbl'+mark,{top:`${y}px`,left:`${lx}px`});
+    label.title=`${dep.time} ${dep.destination}${dep.note?' '+dep.note:''}`;
+    label.innerHTML=`<span class="lbl-time">${dep.time}</span>`;
+    // ラベルを下にずらした場合は、折れ線でつなぐ
     if(y!==by){
-      const vr=document.createElement('div');vr.className='ldr-v'+(isNext?' next':'');
-      vr.style.top=`${by}px`;vr.style.left=`${lx-12}px`;vr.style.height=`${y-by}px`;
-      timeline.appendChild(vr);
-      const br=document.createElement('div');br.className='ldr'+(isNext?' next':'');
-      br.style.top=`${y}px`;br.style.left=`${lx-12}px`;br.style.width='12px';
-      timeline.appendChild(br);
+      addEl(timeline,'ldr-v'+mark,{top:`${by}px`,left:`${lx-12}px`,height:`${y-by}px`});
+      addEl(timeline,'ldr'+mark,{top:`${y}px`,left:`${lx-12}px`,width:'12px'});
     }
   });
 }
 
+// toNow が真なら現在時刻の付近へ、偽なら今のスクロール位置を保つ
+function renderTable(toNow){
+  const all=departures(),nm=nowMins(),keepTop=scroller.scrollTop;
+  tableTitle.innerHTML=titleFor();
+  timeline.innerHTML='';
+  if(!all.length){timeline.innerHTML='<div class="empty">該当する時刻がありません。</div>';return;}
+  const minM=Math.floor(all[0].mins/15)*15;
+  const maxM=Math.ceil(all[all.length-1].mins/15)*15;
 
-function render(){
+  // 列の配置。縦軸の位置は CSS の指定を読み取る
+  const axisX=addEl(timeline,'tl-axis').offsetLeft;
+  const width=scroller.clientWidth||600;
+  const lanes=orderedLanes(all),laneX={};
+  const laneStep=Math.floor((width-axisX-24)/lanes.length);
+  lanes.forEach(([key],i)=>laneX[key]=axisX+16+i*laneStep);
+  const layout={axisX,laneX,laneStep,width,labelW:measureLabelWidth()};
+
+  renderLaneHeader(lanes,layout);
+  timeline.style.height=`${Math.max(400,TOP+(maxM-minM)*PPM+40)}px`;
+  renderGrid(minM,maxM,nm);
+  renderDepartures(all,layout,minM,nm);
+  // 現在時刻の線が、表示領域の上から 1/4 の位置に来るようにする
+  scroller.scrollTop=toNow?TOP+(nm-minM)*PPM-scroller.clientHeight/4:keepTop;
+}
+
+function render(toNow){
   updateClock();
   const showNext=state.mode==='next';
   nextSection.hidden=!showNext;tableSection.hidden=showNext;
-  if(!BUS_DATA){nextWrap.innerHTML='<div class="empty">読み込み中...</div>';return;}
-  showNext?renderNext():renderTable();
+  if(!busData){nextWrap.innerHTML='<div class="empty">読み込み中...</div>';return;}
+  showNext?renderNext():renderTable(toNow);
 }
 
+/* ── 切り替えボタン ── */
 // 選択中を示す下敷き。切り替えるとスライドして移動する
 const thumbs=[...document.querySelectorAll('.pill-toggle')].map(group=>{
   const thumb=document.createElement('span');
   thumb.className='pill-thumb';
-  group.insertBefore(thumb,group.firstChild);
+  group.prepend(thumb);
   return{group,thumb};
 });
 
@@ -237,37 +244,58 @@ function syncThumbs(animate=true){
   });
 }
 
-syncThumbs(false);
-document.fonts?.ready.then(()=>syncThumbs(false));
+// data-stop、data-day、data-mode のボタンの選択状態を state に合わせる
+function markActive(key){
+  document.querySelectorAll(`[data-${key}]`).forEach(b=>b.classList.toggle('active',b.dataset[key]===state[key]));
+}
 
-// 見出しはスクロール領域の外にあるため、横スクロールには手動で追従させる
-timeline.parentElement.addEventListener('scroll',e=>{
-  laneHeader.scrollLeft=e.target.scrollLeft;
+function select(key,value){
+  state[key]=value;
+  markActive(key);
+  syncThumbs();render(true);
+}
+
+let stopChosen=false;
+['stop','day','mode'].forEach(key=>{
+  markActive(key);
+  document.querySelectorAll(`[data-${key}]`).forEach(b=>b.addEventListener('click',()=>{
+    if(key==='stop')stopChosen=true;
+    select(key,b.dataset[key]);
+  }));
 });
 
-stopSelect.addEventListener('change',e=>{state.stop=e.target.value;render();});
-document.querySelectorAll('[data-day]').forEach(b=>b.addEventListener('click',()=>{
-  state.day=b.dataset.day;
-  document.querySelectorAll('[data-day]').forEach(x=>x.classList.toggle('active',x===b));
-  syncThumbs();render();
-}));
-document.querySelectorAll('[data-mode]').forEach(b=>b.addEventListener('click',()=>{
-  state.mode=b.dataset.mode;
-  document.querySelectorAll('[data-mode]').forEach(x=>x.classList.toggle('active',x===b));
-  syncThumbs();render();
-}));
+/* ── 現在地の自動選択 ── */
+// 近距離の比較なので、平面に近似した距離の2乗を使う
+function nearestStop(lat,lng){
+  const dist=([a,b])=>(a-lat)**2+((b-lng)*Math.cos(lat*Math.PI/180))**2;
+  return Object.keys(STOP_POS).sort((x,y)=>dist(STOP_POS[x])-dist(STOP_POS[y]))[0];
+}
 
+// 現在地に最も近い停留所を選ぶ。先に手で選ばれた場合と、位置が取れない場合は何もしない
+navigator.geolocation?.getCurrentPosition(
+  ({coords})=>{if(!stopChosen)select('stop',nearestStop(coords.latitude,coords.longitude));},
+  ()=>{},
+  {enableHighAccuracy:true,timeout:10000,maximumAge:60000}
+);
 
+/* ── 起動 ── */
 async function loadData(){
   try{
     const r=await fetch(DATA_URL);if(!r.ok)throw 0;
-    BUS_DATA=await r.json();render();
+    busData=await r.json();render();
   }catch{nextWrap.innerHTML='<div class="empty">データを読み込めませんでした</div>';}
 }
-render();loadData();setInterval(render,60000);
-setInterval(updateClock,1000);
+
+applyTheme(getDefaultTheme());
+syncThumbs(false);
+document.fonts?.ready.then(()=>syncThumbs(false));
+// 見出しはスクロール領域の外にあるため、横スクロールには手動で追従させる
+scroller.addEventListener('scroll',()=>{laneHeader.scrollLeft=scroller.scrollLeft;});
 let resizeTimer;
 window.addEventListener('resize',()=>{
   clearTimeout(resizeTimer);
   resizeTimer=setTimeout(()=>{render();syncThumbs(false);},1);
 });
+render();loadData();
+setInterval(render,60000);
+setInterval(updateClock,1000);
