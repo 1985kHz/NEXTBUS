@@ -255,28 +255,63 @@ function select(key,value){
   syncThumbs();render(true);
 }
 
-let stopChosen=false;
+// 停留所を手で選んだ回数。位置の取得中に手で選ばれたら、取得結果は使わない
+let manualPicks=0;
 ['stop','day','mode'].forEach(key=>{
   markActive(key);
   document.querySelectorAll(`[data-${key}]`).forEach(b=>b.addEventListener('click',()=>{
-    if(key==='stop')stopChosen=true;
+    if(key==='stop')manualPicks++;
     select(key,b.dataset[key]);
   }));
 });
 
-/* ── 現在地の自動選択 ── */
+/* ── 現在地からの選択 ── */
 // 近距離の比較なので、平面に近似した距離の2乗を使う
 function nearestStop(lat,lng){
   const dist=([a,b])=>(a-lat)**2+((b-lng)*Math.cos(lat*Math.PI/180))**2;
   return Object.keys(STOP_POS).sort((x,y)=>dist(STOP_POS[x])-dist(STOP_POS[y]))[0];
 }
 
-// 現在地に最も近い停留所を選ぶ。先に手で選ばれた場合と、位置が取れない場合は何もしない
-navigator.geolocation?.getCurrentPosition(
-  ({coords})=>{if(!stopChosen)select('stop',nearestStop(coords.latitude,coords.longitude));},
-  ()=>{},
-  {enableHighAccuracy:true,timeout:10000,maximumAge:60000}
-);
+const locateBtn=document.getElementById('locateBtn');
+const toast=document.getElementById('toast');
+let toastTimer;
+
+function showToast(message){
+  toast.textContent=message;toast.hidden=false;
+  clearTimeout(toastTimer);
+  toastTimer=setTimeout(()=>{toast.hidden=true;},3000);
+}
+
+// ボタンの見た目で、直近の取得が成功したかどうかを示す
+function setLocated(located){
+  locateBtn.classList.remove('busy');
+  locateBtn.classList.toggle('located',located);
+  const label=located?'現在地を取得済み（押すと取り直す）':'現在地から停留所を選ぶ';
+  locateBtn.title=label;locateBtn.setAttribute('aria-label',label);
+}
+
+// 現在地に最も近い停留所を選ぶ。silent が真なら、失敗しても知らせない
+function locate(silent){
+  const fail=message=>{setLocated(false);if(!silent)showToast(message);};
+  if(!navigator.geolocation){fail('この端末では現在地を取得できません');return;}
+  const picks=manualPicks;
+  locateBtn.classList.add('busy');
+  navigator.geolocation.getCurrentPosition(
+    ({coords})=>{
+      setLocated(true);
+      if(picks===manualPicks)select('stop',nearestStop(coords.latitude,coords.longitude));
+    },
+    // code 1 は利用が許可されていない場合
+    e=>fail(e.code===1?'位置情報の利用が許可されていません':'現在地を取得できませんでした'),
+    {enableHighAccuracy:true,timeout:10000,maximumAge:60000}
+  );
+}
+
+locateBtn.addEventListener('click',()=>locate(false));
+// 許可済みの場合だけ、開いたときに自動で選ぶ。確認ダイアログはボタンを押すまで出さない
+navigator.permissions?.query({name:'geolocation'})
+  .then(p=>{if(p.state==='granted'&&!manualPicks)locate(true);})
+  .catch(()=>{});
 
 /* ── 起動 ── */
 async function loadData(){

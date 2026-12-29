@@ -157,16 +157,46 @@ button { -webkit-tap-highlight-color: transparent; }
 
 .controls-left,
 .controls-right { display: flex; align-items: center; gap: 10px; }
+/* 停留所の切り替えと、隣の現在地ボタンの高さ */
+.controls-left { --stop-h: 42px; gap: 8px; }
+.controls-left .pill-toggle { height: var(--stop-h); }
 
-/* 現在地の見出し */
-.stop-label {
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--text-muted);
-  white-space: nowrap;
-  letter-spacing: -.01em;
+/* 現在地から停留所を選ぶボタン */
+.locate-btn {
+  width: var(--stop-h);
+  height: var(--stop-h);
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--surface-raised);
+  border: 1px solid var(--border-med);
+  border-radius: var(--r-md);
+  box-shadow: var(--sh);
+  color: var(--primary);
 }
-.stop-label::after { content: ':'; margin-left: 1px; }
+/* 取得済みは塗りつぶしにする（未取得は線だけのピン） */
+.locate-btn.located { background: var(--primary); border-color: var(--primary); color: var(--surface-raised); }
+.locate-btn.located path { fill: currentColor; }
+.locate-btn.located circle { fill: var(--primary); }
+/* 位置の取得中は点滅させる */
+.locate-btn.busy svg { animation: blink .8s ease-in-out infinite alternate; }
+@keyframes blink { to { opacity: .25; } }
+
+/* 画面下に短時間だけ出すお知らせ */
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: calc(24px + env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  padding: 8px 16px;
+  border-radius: var(--r-full);
+  background: var(--text);
+  color: var(--surface);
+  font-size: 12px;
+  white-space: nowrap;
+  z-index: 10;
+}
 
 /* Pill toggle */
 .pill-toggle {
@@ -502,7 +532,7 @@ button { -webkit-tap-highlight-color: transparent; }
 /* 幅の狭い端末では、現在地の3つのボタンが収まるように余白を詰める */
 @media (max-width: 360px) {
   .controls { padding-left: 12px; padding-right: 12px; }
-  .controls-left { gap: 6px; }
+  .controls-left { --stop-h: 38px; gap: 6px; }
   .controls-left .pill-toggle button { padding: 5px 8px; }
 }
 
